@@ -633,6 +633,9 @@
     <section id="view-game" class="hidden">
       <div class="game-stats">
         <div style="display:flex; gap:10px; flex-wrap:wrap;">
+          <button id="game-room-code-btn" class="stat-pill" style="cursor:pointer; color:#a5b4fc;" title="Copiar código da sala">
+            🔑 Sala: <span id="game-room-code">-----</span>
+          </button>
           <div class="stat-pill">🏷️ <span id="game-category-label">Category</span></div>
           <div class="stat-pill">⏱️ <span id="game-timer">00:00</span></div>
           <div class="stat-pill">✅ <span id="game-guessed-count">0 / 0</span> guessed</div>
@@ -715,6 +718,9 @@
     let guestConns = {};        // Conexões do host -> convidados { [connId]: DataConnection }
     let currentRoomState = null; // Estado em memória da sala atual
     let isRoomHost = false;
+    let keepAliveInterval = null;
+    let joinFailTimer = null;
+    let manualLeave = false;
 
     // DOM refs
     const viewHome = document.getElementById("view-home");
@@ -743,6 +749,8 @@
     const guestWaitingMsg = document.getElementById("guest-waiting-msg");
 
     const gameCategoryLabel = document.getElementById("game-category-label");
+    const gameRoomCode = document.getElementById("game-room-code");
+    const gameRoomCodeBtn = document.getElementById("game-room-code-btn");
     const gameTimer = document.getElementById("game-timer");
     const gameGuessedCount = document.getElementById("game-guessed-count");
     const newRoundBtn = document.getElementById("new-round-btn");
@@ -851,6 +859,14 @@
     }
 
     function destroyPeer() {
+      if (keepAliveInterval) {
+        clearInterval(keepAliveInterval);
+        keepAliveInterval = null;
+      }
+      if (joinFailTimer) {
+        clearTimeout(joinFailTimer);
+        joinFailTimer = null;
+      }
       try {
         if (hostConn) { hostConn.close(); hostConn = null; }
         Object.values(guestConns).forEach((c) => c && c.close());
@@ -860,12 +876,18 @@
       isRoomHost = false;
     }
 
+    function resetJoinButton() {
+      joinRoomBtn.disabled = false;
+      joinRoomBtn.textContent = "Join";
+    }
+
     // Actions
     function createRoom() {
       clearError();
       const name = playerNameInput.value.trim();
       if (!name) return showError("Please enter your display name first.");
 
+      manualLeave = false;
       destroyPeer();
       const code = generateRoomCode();
       const room = {
@@ -894,12 +916,26 @@
         renderRoom();
       });
 
+      // Reconecta automaticamente ao servidor de sinalização do PeerJS se o celular oscilar
+      peer.on("disconnected", () => {
+        if (!manualLeave && peer && !peer.destroyed) {
+          peer.reconnect();
+        }
+      });
+
       peer.on("connection", (conn) => {
         guestConns[conn.peer] = conn;
         conn.on("data", (msg) => {
           if (!msg || !currentRoomState) return;
+          if (msg.type === "ping") {
+            if (conn.open) conn.send({ type: "pong" });
+            return;
+          }
           if (msg.type === "join" && msg.player) {
-            currentRoomState.players[msg.playerId] = msg.player;
+            currentRoomState.players[msg.playerId] = {
+              ...(currentRoomState.players[msg.playerId] || {}),
+              ...msg.player
+            };
             broadcastRoomState();
             renderRoom();
           } else if (msg.type === "room_update" && msg.room) {
@@ -933,6 +969,7 @@
       if (!name) return showError("Please enter your display name first.");
       if (code.length < 4) return showError("Enter a valid 5-character room code.");
 
+      manualLeave = false;
       destroyPeer();
       joinRoomBtn.disabled = true;
       joinRoomBtn.textContent = "Joining...";
@@ -942,13 +979,12 @@
       peer.on("open", () => {
         hostConn = peer.connect(PEER_PREFIX + code, { reliable: true });
 
-        const failTimer = setTimeout(() => {
-          joinRoomBtn.disabled = false;
-          joinRoomBtn.textContent = "Join";
+        joinFailTimer = setTimeout(() => {
+          resetJoinButton();
           if (!currentRoomState) {
-            showError(`Room "${code}" not found or host is offline. Check the code and try again.`);
+            showError(`Sala "${code}" não encontrada ou o host está offline. Verifique o código e tente novamente.`);
           }
-        }, 7000);
+        }, 12000);
 
         hostConn.on("open", () => {
           hostConn.send({
@@ -956,13 +992,24 @@
             playerId: myId,
             player: { name, isHost: false, character: "", guessed: false, score: 0, joinedAt: Date.now() }
           });
+
+          // Mantém a conexão ativa enviando ping a cada 15s
+          if (keepAliveInterval) clearInterval(keepAliveInterval);
+          keepAliveInterval = setInterval(() => {
+            if (hostConn && hostConn.open) {
+              hostConn.send({ type: "ping" });
+            }
+          }, 15000);
         });
 
         hostConn.on("data", (msg) => {
+          if (msg && msg.type === "pong") return;
           if (msg && msg.type === "room_state" && msg.room) {
-            clearTimeout(failTimer);
-            joinRoomBtn.disabled = false;
-            joinRoomBtn.textContent = "Join";
+            if (joinFailTimer) {
+              clearTimeout(joinFailTimer);
+              joinFailTimer = null;
+            }
+            resetJoinButton();
             currentRoomCode = code;
             currentRoomState = msg.room;
             renderRoom();
@@ -970,30 +1017,46 @@
         });
 
         hostConn.on("close", () => {
-          if (currentRoomCode) {
-            showToast("Host desconectou da sala.");
-            currentRoomCode = null;
-            currentRoomState = null;
-            stopTimer();
-            showView("home");
+          if (keepAliveInterval) {
+            clearInterval(keepAliveInterval);
+            keepAliveInterval = null;
           }
+          resetJoinButton();
+          if (!manualLeave && currentRoomCode) {
+            showToast("Conexão perdida com o host. Tente clicar em Join novamente se não reconectar.");
+            if (peer && !peer.destroyed && peer.disconnected) {
+              peer.reconnect();
+            }
+          }
+        });
+
+        hostConn.on("error", () => {
+          resetJoinButton();
+          showError(`Erro de conexão com a sala "${code}". Tente novamente.`);
         });
       });
 
+      peer.on("disconnected", () => {
+        if (!manualLeave && peer && !peer.destroyed) {
+          peer.reconnect();
+        }
+      });
+
       peer.on("error", (err) => {
-        joinRoomBtn.disabled = false;
-        joinRoomBtn.textContent = "Join";
-        showError(`Não foi possível entrar na sala "${code}". Verifique se o código está correto.`);
+        resetJoinButton();
+        showError(`Não foi possível entrar na sala "${code}" (${err.type || "erro de rede"}). Verifique o código.`);
       });
     }
 
     function leaveRoom() {
+      manualLeave = true;
       if (currentRoomCode && currentRoomState) {
         if (!isRoomHost && hostConn && hostConn.open) {
           hostConn.send({ type: "leave", playerId: myId });
         }
       }
       destroyPeer();
+      resetJoinButton();
       currentRoomCode = null;
       currentRoomState = null;
       stopTimer();
@@ -1169,6 +1232,7 @@
         `).join("");
       } else {
         showView("game");
+        gameRoomCode.textContent = room.code;
         gameCategoryLabel.textContent = room.activeCategory || room.category;
         newRoundBtn.classList.toggle("hidden", !isHost);
         backToLobbyBtn.classList.toggle("hidden", !isHost);
@@ -1329,9 +1393,8 @@
       url.searchParams.set("room", currentRoomCode);
       copyText(url.toString(), "Invite link copied!");
     });
-
-    roomCodeInput.addEventListener("input", () => {
-      roomCodeInput.value = roomCodeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
+    gameRoomCodeBtn.addEventListener("click", () => {
+      if (currentRoomCode) copyText(currentRoomCode, "Código da sala copiado!");
     });
     roomCodeInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") joinRoom();
