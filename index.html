@@ -702,7 +702,6 @@
     const CATEGORY_NAMES = Object.keys(CATEGORIES);
 
     // URL injetada pelo GitHub Actions via Secret (WS_SERVER_URL).
-    // Para testes locais, você pode substituir manualmente no seu computador sem dar commit.
     const RAW_WS_URL = "__WS_SERVER_URL__";
     const WS_SERVER_URL = RAW_WS_URL.startsWith("ws")
       ? RAW_WS_URL
@@ -728,7 +727,107 @@
 
     // DOM refs
     const connStatusEl = document.getElementById("conn-status");
+    const topLeaveBtn = document.getElementById("top-leave-btn");
     const viewHome = document.getElementById("view-home");
+    const viewLobby = document.getElementById("view-lobby");
+    const viewGame = document.getElementById("view-game");
+
+    const playerNameInput = document.getElementById("player-name-input");
+    const createRoomBtn = document.getElementById("create-room-btn");
+    const roomCodeInput = document.getElementById("room-code-input");
+    const joinRoomBtn = document.getElementById("join-room-btn");
+    const homeError = document.getElementById("home-error");
+
+    const lobbyShareCode = document.getElementById("lobby-share-code");
+    const lobbyCopyBtn = document.getElementById("lobby-copy-btn");
+    const lobbyCopyLinkBtn = document.getElementById("lobby-copy-link-btn");
+    const lobbyPlayerCount = document.getElementById("lobby-player-count");
+    const lobbyPlayersList = document.getElementById("lobby-players-list");
+    const categoryBox = document.getElementById("category-box");
+    const lobbyCategoryName = document.getElementById("lobby-category-name");
+    const hostControls = document.getElementById("host-controls");
+    const categorySelect = document.getElementById("category-select");
+    const randomizeCategoryBtn = document.getElementById("randomize-category-btn");
+    const customCategoryInput = document.getElementById("custom-category-input");
+    const startRoundBtn = document.getElementById("start-round-btn");
+    const guestWaitingMsg = document.getElementById("guest-waiting-msg");
+
+    const gameRoomCodeBtn = document.getElementById("game-room-code-btn");
+    const gameRoomCode = document.getElementById("game-room-code");
+    const gameCategoryLabel = document.getElementById("game-category-label");
+    const gameTimer = document.getElementById("game-timer");
+    const gameGuessedCount = document.getElementById("game-guessed-count");
+    const newRoundBtn = document.getElementById("new-round-btn");
+    const backToLobbyBtn = document.getElementById("back-to-lobby-btn");
+    const gameScoreboard = document.getElementById("game-scoreboard");
+    const gameCardsGrid = document.getElementById("game-cards-grid");
+
+    const toastEl = document.getElementById("toast");
+
+    // Populate categories select
+    categorySelect.innerHTML = CATEGORY_NAMES
+      .map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`)
+      .join("");
+
+    // Helpers
+    function showView(view) {
+      viewHome.classList.toggle("hidden", view !== "home");
+      viewLobby.classList.toggle("hidden", view !== "lobby");
+      viewGame.classList.toggle("hidden", view !== "game");
+      topLeaveBtn.classList.toggle("hidden", view === "home");
+    }
+
+    function showError(msg) {
+      homeError.textContent = msg;
+      homeError.classList.remove("hidden");
+    }
+
+    function clearError() {
+      homeError.textContent = "";
+      homeError.classList.add("hidden");
+    }
+
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.remove("hidden");
+      clearTimeout(toastEl._t);
+      toastEl._t = setTimeout(() => toastEl.classList.add("hidden"), 2500);
+    }
+
+    function shuffle(arr) {
+      const copy = [...arr];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      return copy;
+    }
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+
+    function copyText(text, successMsg) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        showToast(successMsg);
+      } catch (e) {
+        showToast("Could not copy automatically.");
+      }
+      document.body.removeChild(ta);
+    }
+
     // Room Storage & WebSocket Sync
     function setConnStatus(state, text) {
       if (!connStatusEl) return;
@@ -785,7 +884,6 @@
         if (onOpenCallback) {
           onOpenCallback();
         } else if (currentRoomCode && sessionStorage.getItem("whoami_name") && !manualLeave) {
-          // Reconexão automática mantendo placar e host
           sendWs({
             type: "join_room",
             code: currentRoomCode,
@@ -845,7 +943,7 @@
       };
     }
 
-    // Inicia conexão logo ao abrir a página (ajuda a acordar o servidor no Render)
+    // Inicia conexão logo ao abrir a página
     connectWebSocket();
 
     // Actions
@@ -1002,372 +1100,6 @@
       sendWs({ type: "back_to_lobby" });
     }
 
-    function showError(msg) {
-      homeError.textContent = msg;
-      homeError.classList.remove("hidden");
-    }
-
-    function clearError() {
-      homeError.textContent = "";
-      homeError.classList.add("hidden");
-    }
-
-    function showToast(msg) {
-      toastEl.textContent = msg;
-      toastEl.classList.remove("hidden");
-      clearTimeout(toastEl._t);
-      toastEl._t = setTimeout(() => toastEl.classList.add("hidden"), 2500);
-    }
-
-    function generateRoomCode() {
-      const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-      let code = "";
-      for (let i = 0; i < 5; i++) {
-        code += chars[Math.floor(Math.random() * chars.length)];
-      }
-      return code;
-    }
-
-    function shuffle(arr) {
-      const copy = [...arr];
-      for (let i = copy.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [copy[i], copy[j]] = [copy[j], copy[i]];
-      }
-      return copy;
-    }
-
-    function escapeHtml(str) {
-      return String(str || "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#039;");
-    }
-
-    function copyText(text, successMsg) {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        document.execCommand("copy");
-        showToast(successMsg);
-      } catch (e) {
-        showToast("Could not copy automatically.");
-      }
-      document.body.removeChild(ta);
-    }
-
-    // Room Storage & PeerJS (WebRTC) Sync
-    function getRoom(code) {
-      if (currentRoomState && currentRoomState.code === code) {
-        return currentRoomState;
-      }
-      return null;
-    }
-
-    function broadcastRoomState() {
-      if (!isRoomHost || !currentRoomState) return;
-      Object.values(guestConns).forEach((conn) => {
-        if (conn && conn.open) {
-          conn.send({ type: "room_state", room: currentRoomState });
-        }
-      });
-    }
-
-    function saveRoom(room) {
-      currentRoomState = room;
-      if (isRoomHost) {
-        broadcastRoomState();
-      } else if (hostConn && hostConn.open) {
-        hostConn.send({ type: "room_update", room });
-      }
-    }
-
-    function destroyPeer() {
-      if (keepAliveInterval) {
-        clearInterval(keepAliveInterval);
-        keepAliveInterval = null;
-      }
-      if (joinFailTimer) {
-        clearTimeout(joinFailTimer);
-        joinFailTimer = null;
-      }
-      try {
-        if (hostConn) { hostConn.close(); hostConn = null; }
-        Object.values(guestConns).forEach((c) => c && c.close());
-        guestConns = {};
-        if (peer) { peer.destroy(); peer = null; }
-      } catch (e) {}
-      isRoomHost = false;
-    }
-
-    function resetJoinButton() {
-      joinRoomBtn.disabled = false;
-      joinRoomBtn.textContent = "Join";
-    }
-
-    // Actions
-    function createRoom() {
-      clearError();
-      const name = playerNameInput.value.trim();
-      if (!name) return showError("Please enter your display name first.");
-
-      manualLeave = false;
-      destroyPeer();
-      const code = generateRoomCode();
-      const room = {
-        code,
-        hostId: myId,
-        status: "lobby",
-        category: CATEGORY_NAMES[0],
-        customCategory: "",
-        roundStartTime: null,
-        players: {
-          [myId]: { name, isHost: true, character: "", guessed: false, score: 0, joinedAt: Date.now() }
-        }
-      };
-
-      createRoomBtn.disabled = true;
-      createRoomBtn.textContent = "Creating room...";
-
-      peer = new Peer(PEER_PREFIX + code);
-
-      peer.on("open", () => {
-        isRoomHost = true;
-        currentRoomCode = code;
-        currentRoomState = room;
-        createRoomBtn.disabled = false;
-        createRoomBtn.textContent = "✨ Create New Room";
-        renderRoom();
-      });
-
-      // Reconecta automaticamente ao servidor de sinalização do PeerJS se o celular oscilar
-      peer.on("disconnected", () => {
-        if (!manualLeave && peer && !peer.destroyed) {
-          peer.reconnect();
-        }
-      });
-
-      peer.on("connection", (conn) => {
-        guestConns[conn.peer] = conn;
-        conn.on("data", (msg) => {
-          if (!msg || !currentRoomState) return;
-          if (msg.type === "ping") {
-            if (conn.open) conn.send({ type: "pong" });
-            return;
-          }
-          if (msg.type === "join" && msg.player) {
-            const existingById = currentRoomState.players[msg.playerId];
-            // Fallback: se o jogador recarregou a aba e ganhou novo ID, recupera placar/estado pelo mesmo nome
-            const normalizedName = String(msg.player.name || "").trim().toLowerCase();
-            const existingEntryByName = !existingById
-              ? Object.entries(currentRoomState.players).find(
-                  ([uid, p]) =>
-                    uid !== currentRoomState.hostId &&
-                    String(p.name || "").trim().toLowerCase() === normalizedName
-                )
-              : null;
-
-            if (existingById) {
-              // Reconexão com o mesmo ID: preserva placar, personagem e status de host
-              currentRoomState.players[msg.playerId] = {
-                ...existingById,
-                name: msg.player.name || existingById.name,
-                isHost: existingById.isHost || msg.playerId === currentRoomState.hostId
-              };
-            } else if (existingEntryByName) {
-              const [oldUid, oldPlayer] = existingEntryByName;
-              delete currentRoomState.players[oldUid];
-              currentRoomState.players[msg.playerId] = {
-                ...oldPlayer,
-                name: msg.player.name || oldPlayer.name,
-                isHost: false
-              };
-            } else {
-              currentRoomState.players[msg.playerId] = {
-                ...msg.player,
-                isHost: false,
-                score: 0
-              };
-            }
-
-            broadcastRoomState();
-            renderRoom();
-          } else if (msg.type === "room_update" && msg.room) {
-            // Protege o hostId e o isHost para o host nunca perder a sala
-            const preservedHostId = currentRoomState.hostId;
-            const mergedPlayers = { ...(msg.room.players || {}) };
-            Object.keys(mergedPlayers).forEach((uid) => {
-              mergedPlayers[uid] = {
-                ...mergedPlayers[uid],
-                isHost: uid === preservedHostId
-              };
-            });
-            currentRoomState = {
-              ...msg.room,
-              hostId: preservedHostId,
-              players: mergedPlayers
-            };
-            broadcastRoomState();
-            renderRoom();
-          } else if (msg.type === "leave" && msg.playerId) {
-            if (msg.playerId !== currentRoomState.hostId) {
-              delete currentRoomState.players[msg.playerId];
-              broadcastRoomState();
-              renderRoom();
-            }
-          }
-        });
-
-        hostConn.on("error", () => {
-          resetJoinButton();
-          showError(`Erro de conexão com a sala "${code}". Tente novamente.`);
-        });
-      });
-
-      peer.on("disconnected", () => {
-        if (!manualLeave && peer && !peer.destroyed) {
-          peer.reconnect();
-        }
-      });
-
-      peer.on("error", (err) => {
-        resetJoinButton();
-        showError(`Não foi possível entrar na sala "${code}" (${err.type || "erro de rede"}). Verifique o código.`);
-      });
-    }
-
-    function leaveRoom() {
-      manualLeave = true;
-      if (currentRoomCode && currentRoomState) {
-        if (!isRoomHost && hostConn && hostConn.open) {
-          hostConn.send({ type: "leave", playerId: myId });
-        }
-      }
-      destroyPeer();
-      resetJoinButton();
-      currentRoomCode = null;
-      currentRoomState = null;
-      stopTimer();
-      showView("home");
-    }
-
-    function randomizeCategory() {
-      const room = getRoom(currentRoomCode);
-      if (!room || room.hostId !== myId) return;
-
-      categoryBox.classList.add("spinning");
-      randomizeCategoryBtn.disabled = true;
-      let ticks = 0;
-
-      const spin = setInterval(() => {
-        const pick = CATEGORY_NAMES[Math.floor(Math.random() * CATEGORY_NAMES.length)];
-        lobbyCategoryName.textContent = pick;
-        ticks++;
-        if (ticks >= 10) {
-          clearInterval(spin);
-          categoryBox.classList.remove("spinning");
-          randomizeCategoryBtn.disabled = false;
-          room.category = pick;
-          room.customCategory = "";
-          customCategoryInput.value = "";
-          saveRoom(room);
-          renderRoom();
-        }
-      }, 90);
-    }
-
-    function startRound() {
-      const room = getRoom(currentRoomCode);
-      if (!room || room.hostId !== myId) return;
-
-      const custom = customCategoryInput.value.trim();
-      const chosenCategory = custom || room.category;
-      const pool = shuffle(CATEGORIES[room.category] || CATEGORIES["Fictional Characters"]);
-      const playerIds = Object.keys(room.players);
-
-      playerIds.forEach((uid, idx) => {
-        room.players[uid].character = custom
-          ? `${custom} #${idx + 1}`
-          : pool[idx % pool.length];
-        room.players[uid].guessed = false;
-        room.players[uid].characterLocked = false;
-      });
-
-      room.customCategory = custom;
-      room.activeCategory = chosenCategory;
-      room.status = "playing";
-      room.roundStartTime = Date.now();
-      saveRoom(room);
-      renderRoom();
-    }
-
-    function setCustomCharacter(targetUid) {
-      const room = getRoom(currentRoomCode);
-      if (!room || !room.players[targetUid]) return;
-
-      if (targetUid === myId) {
-        return showToast("Você não pode definir o seu próprio personagem!");
-      }
-
-      const player = room.players[targetUid];
-      if (player.characterLocked) {
-        return showToast("O personagem já foi travado nesta rodada!");
-      }
-
-      const input = document.getElementById(`char-input-${targetUid}`);
-      const newChar = input ? input.value.trim() : "";
-      if (!newChar) {
-        return showToast("Digite o nome de um personagem primeiro.");
-      }
-
-      player.character = newChar;
-      player.characterLocked = true;
-      delete characterImagesCache[newChar];
-      saveRoom(room);
-      renderRoom();
-      showToast(`Personagem travado para ${player.name}!`);
-    }
-
-    function toggleGuessed(targetUid) {
-      const room = getRoom(currentRoomCode);
-      if (!room || !room.players[targetUid]) return;
-
-      // Impede que o próprio jogador marque que acertou
-      if (targetUid === myId) {
-        return showToast("Apenas outro jogador pode confirmar que você acertou!");
-      }
-
-      const player = room.players[targetUid];
-      player.score = player.score || 0;
-
-      if (!player.guessed) {
-        player.guessed = true;
-        player.score += 1;
-      } else {
-        player.guessed = false;
-        player.score = Math.max(0, player.score - 1);
-      }
-
-      saveRoom(room);
-      renderRoom();
-    }
-
-    function backToLobby() {
-      const room = getRoom(currentRoomCode);
-      if (!room || room.hostId !== myId) return;
-      room.status = "lobby";
-      room.roundStartTime = null;
-      stopTimer();
-      saveRoom(room);
-      renderRoom();
-    }
-
     function stopTimer() {
       if (timerInterval) {
         clearInterval(timerInterval);
@@ -1500,7 +1232,6 @@
           `;
         }).join("");
 
-        // Carrega imagens automaticamente para os cards visíveis
         entries.forEach(([uid, p]) => {
           const isMe = uid === myId;
           const showSecret = !isMe || p.guessed;
@@ -1525,7 +1256,6 @@
       }
 
       try {
-        // 1. Tenta busca direta pelo título em inglês (melhor cobertura de cultura pop)
         const summaryUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(characterName.replace(/\s+/g, "_"))}`;
         const res = await fetch(summaryUrl);
         if (res.ok) {
@@ -1538,7 +1268,6 @@
           }
         }
 
-        // 2. Fallback: pesquisa no índice da Wikipédia
         const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(characterName)}&gsrlimit=1&prop=pageimages&pithumbsize=400&format=json&origin=*`;
         const sRes = await fetch(searchUrl);
         if (sRes.ok) {
@@ -1553,7 +1282,7 @@
           }
         }
       } catch (err) {
-        // Silencioso: cai no placeholder abaixo
+        // Silencioso
       }
 
       characterImagesCache[characterName] = fallbackUrl;
