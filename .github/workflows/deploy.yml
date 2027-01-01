@@ -1,31 +1,38 @@
 name: Deploy to GitHub Pages
-​on:
-push:
-branches: ["main"]
-workflow_dispatch:
-​permissions:
-contents: read
-pages: write
-id-token: write
-​jobs:
-build-and-deploy:
-environment:
-name: github-pages
-url: ${{ steps.deployment.outputs.page_url }}
-runs-on: ubuntu-latest
-steps:
-- name: Checkout
-uses: actions/checkout@v4
-​- name: Injetar WS_SERVER_URL
-env:
-WS_SERVER_URL: ${{ secrets.WS_SERVER_URL }}
-run: test -n "$WS_SERVER_URL" && sed -i "s\vert{}WS_SERVER_URL\vert{}$WS_SERVER_URL|g" index.html
-​- name: Setup Pages
-uses: actions/configure-pages@v5
-​- name: Upload artifact
-uses: actions/upload-pages-artifact@v3
-with:
-path: "."
-​- name: Deploy to GitHub Pages
-id: deployment
-uses: actions/deploy-pages@v4
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Injetar WS_SERVER_URL
+        env:
+          WS_SERVER_URL: ${{ secrets.WS_SERVER_URL }}
+        run: test -n "$WS_SERVER_URL" && sed -i "s|__WS_SERVER_URL__|$WS_SERVER_URL|g" index.html
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "."
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
