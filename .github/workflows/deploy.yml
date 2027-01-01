@@ -16,15 +16,10 @@ runs-on: ubuntu-latest
 steps:
 - name: Checkout
 uses: actions/checkout@v4
-​- name: Injetar WS_SERVER_URL no index.html
+​- name: Injetar WS_SERVER_URL
 env:
 WS_SERVER_URL: ${{ secrets.WS_SERVER_URL }}
-run: |
-if [ -z "$WS_SERVER_URL" ]; then
-echo "Secret WS_SERVER_URL nao configurado"
-exit 1
-fi
-sed -i "s|WS_SERVER_URL|$WS_SERVER_URL|g" index.html
+run: test -n "$WS_SERVER_URL" && sed -i "s\vert{}WS_SERVER_URL\vert{}$WS_SERVER_URL|g" index.html
 ​- name: Setup Pages
 uses: actions/configure-pages@v5
 ​- name: Upload artifact
