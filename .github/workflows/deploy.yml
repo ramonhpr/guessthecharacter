@@ -21,7 +21,7 @@ env:
 WS_SERVER_URL: ${{ secrets.WS_SERVER_URL }}
 run: |
 if [ -z "$WS_SERVER_URL" ]; then
-echo "Erro: Secret WS_SERVER_URL não configurado!"
+echo "Secret WS_SERVER_URL nao configurado"
 exit 1
 fi
 sed -i "s|WS_SERVER_URL|$WS_SERVER_URL|g" index.html
