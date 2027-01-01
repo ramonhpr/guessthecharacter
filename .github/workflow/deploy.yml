@@ -1,0 +1,36 @@
+name: Deploy to GitHub Pages
+​on:
+push:
+branches: ["main"]
+workflow_dispatch:
+​permissions:
+contents: read
+pages: write
+id-token: write
+​jobs:
+build-and-deploy:
+environment:
+name: github-pages
+url: ${{ steps.deployment.outputs.page_url }}
+runs-on: ubuntu-latest
+steps:
+- name: Checkout
+uses: actions/checkout@v4
+​- name: Injetar WS_SERVER_URL no index.html
+env:
+WS_SERVER_URL: ${{ secrets.WS_SERVER_URL }}
+run: |
+if [ -z "$WS_SERVER_URL" ]; then
+echo "Erro: Secret WS_SERVER_URL não configurado!"
+exit 1
+fi
+sed -i "s|WS_SERVER_URL|$WS_SERVER_URL|g" index.html
+​- name: Setup Pages
+uses: actions/configure-pages@v5
+​- name: Upload artifact
+uses: actions/upload-pages-artifact@v3
+with:
+path: "."
+​- name: Deploy to GitHub Pages
+id: deployment
+uses: actions/deploy-pages@v4
