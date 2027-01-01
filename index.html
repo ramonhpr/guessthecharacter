@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Who Am I? — Guess the Character</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎭</text></svg>" />
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <style>
     :root {
       --bg-main: #0f172a;
@@ -544,6 +543,7 @@
         <span>Who Am I?</span>
       </div>
       <div style="display:flex; gap:8px; align-items:center;">
+        <span id="conn-status" class="stat-pill" style="font-size:0.78rem; padding:6px 10px;">🟡 Conectando...</span>
         <button id="top-leave-btn" class="btn btn-danger hidden">Leave Room</button>
       </div>
     </header>
@@ -700,7 +700,13 @@
     };
 
     const CATEGORY_NAMES = Object.keys(CATEGORIES);
-    const PEER_PREFIX = "whoami-bestinjest-";
+
+    // URL injetada pelo GitHub Actions via Secret (WS_SERVER_URL).
+    // Para testes locais, você pode substituir manualmente no seu computador sem dar commit.
+    const RAW_WS_URL = "__WS_SERVER_URL__";
+    const WS_SERVER_URL = RAW_WS_URL.startsWith("ws")
+      ? RAW_WS_URL
+      : (window.location.protocol === "https:" ? "wss://" : "ws://") + window.location.host;
 
     // Local Player Session
     let myId = sessionStorage.getItem("whoami_uid");
@@ -709,67 +715,291 @@
       sessionStorage.setItem("whoami_uid", myId);
     }
 
-    let currentRoomCode = null;
+    let currentRoomCode = sessionStorage.getItem("whoami_room") || null;
     let timerInterval = null;
 
-    // PeerJS (WebRTC) state para funcionar no GitHub Pages entre dispositivos
-    let peer = null;
-    let hostConn = null;        // Conexão do convidado -> host
-    let guestConns = {};        // Conexões do host -> convidados { [connId]: DataConnection }
-    let currentRoomState = null; // Estado em memória da sala atual
-    let isRoomHost = false;
+    // WebSocket state
+    let ws = null;
+    let currentRoomState = null;
     let keepAliveInterval = null;
-    let joinFailTimer = null;
+    let reconnectTimeout = null;
+    let reconnectAttempts = 0;
     let manualLeave = false;
 
     // DOM refs
+    const connStatusEl = document.getElementById("conn-status");
     const viewHome = document.getElementById("view-home");
-    const viewLobby = document.getElementById("view-lobby");
-    const viewGame = document.getElementById("view-game");
-    const topLeaveBtn = document.getElementById("top-leave-btn");
+    // Room Storage & WebSocket Sync
+    function setConnStatus(state, text) {
+      if (!connStatusEl) return;
+      connStatusEl.textContent = text;
+      connStatusEl.style.color =
+        state === "online" ? "#6ee7b7" : state === "connecting" ? "#fcd34d" : "#fda4af";
+    }
 
-    const playerNameInput = document.getElementById("player-name-input");
-    const roomCodeInput = document.getElementById("room-code-input");
-    const createRoomBtn = document.getElementById("create-room-btn");
-    const joinRoomBtn = document.getElementById("join-room-btn");
-    const homeError = document.getElementById("home-error");
+    function getRoom(code) {
+      if (currentRoomState && currentRoomState.code === code) {
+        return currentRoomState;
+      }
+      return null;
+    }
 
-    const lobbyShareCode = document.getElementById("lobby-share-code");
-    const lobbyCopyBtn = document.getElementById("lobby-copy-btn");
-    const lobbyCopyLinkBtn = document.getElementById("lobby-copy-link-btn");
-    const lobbyPlayerCount = document.getElementById("lobby-player-count");
-    const lobbyPlayersList = document.getElementById("lobby-players-list");
-    const categoryBox = document.getElementById("category-box");
-    const lobbyCategoryName = document.getElementById("lobby-category-name");
-    const hostControls = document.getElementById("host-controls");
-    const categorySelect = document.getElementById("category-select");
-    const randomizeCategoryBtn = document.getElementById("randomize-category-btn");
-    const customCategoryInput = document.getElementById("custom-category-input");
-    const startRoundBtn = document.getElementById("start-round-btn");
-    const guestWaitingMsg = document.getElementById("guest-waiting-msg");
+    function sendWs(payload) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
+        return true;
+      }
+      return false;
+    }
 
-    const gameCategoryLabel = document.getElementById("game-category-label");
-    const gameRoomCode = document.getElementById("game-room-code");
-    const gameRoomCodeBtn = document.getElementById("game-room-code-btn");
-    const gameTimer = document.getElementById("game-timer");
-    const gameGuessedCount = document.getElementById("game-guessed-count");
-    const newRoundBtn = document.getElementById("new-round-btn");
-    const backToLobbyBtn = document.getElementById("back-to-lobby-btn");
-    const gameScoreboard = document.getElementById("game-scoreboard");
-    const gameCardsGrid = document.getElementById("game-cards-grid");
-    const toastEl = document.getElementById("toast");
+    function resetActionButtons() {
+      createRoomBtn.disabled = false;
+      createRoomBtn.textContent = "✨ Create New Room";
+      joinRoomBtn.disabled = false;
+      joinRoomBtn.textContent = "Join";
+    }
 
-    // Preenche o dropdown de categorias
-    categorySelect.innerHTML = CATEGORY_NAMES.map(
-      (cat) => `<option value="${cat}">${cat}</option>`
-    ).join("");
+    function connectWebSocket(onOpenCallback) {
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        if (ws.readyState === WebSocket.OPEN && onOpenCallback) onOpenCallback();
+        return;
+      }
 
-    // Helpers
-    function showView(view) {
-      viewHome.classList.toggle("hidden", view !== "home");
-      viewLobby.classList.toggle("hidden", view !== "lobby");
-      viewGame.classList.toggle("hidden", view !== "game");
-      topLeaveBtn.classList.toggle("hidden", view === "home");
+      if (reconnectTimeout) {
+        clearTimeout(reconnectTimeout);
+        reconnectTimeout = null;
+      }
+
+      setConnStatus("connecting", "🟡 Conectando...");
+      ws = new WebSocket(WS_SERVER_URL);
+
+      ws.onopen = () => {
+        reconnectAttempts = 0;
+        setConnStatus("online", "🟢 Conectado");
+
+        if (keepAliveInterval) clearInterval(keepAliveInterval);
+        keepAliveInterval = setInterval(() => {
+          sendWs({ type: "ping" });
+        }, 20000);
+
+        if (onOpenCallback) {
+          onOpenCallback();
+        } else if (currentRoomCode && sessionStorage.getItem("whoami_name") && !manualLeave) {
+          // Reconexão automática mantendo placar e host
+          sendWs({
+            type: "join_room",
+            code: currentRoomCode,
+            playerId: myId,
+            name: sessionStorage.getItem("whoami_name")
+          });
+        }
+      };
+
+      ws.onmessage = (event) => {
+        let msg;
+        try {
+          msg = JSON.parse(event.data);
+        } catch (e) {
+          return;
+        }
+
+        if (!msg || msg.type === "pong") return;
+
+        if (msg.type === "error") {
+          resetActionButtons();
+          showError(msg.message || "Erro no servidor.");
+          if (msg.message && msg.message.includes("não encontrada")) {
+            sessionStorage.removeItem("whoami_room");
+            currentRoomCode = null;
+            currentRoomState = null;
+            showView("home");
+          }
+          return;
+        }
+
+        if (msg.type === "room_state" && msg.room) {
+          resetActionButtons();
+          currentRoomState = msg.room;
+          currentRoomCode = msg.room.code;
+          sessionStorage.setItem("whoami_room", currentRoomCode);
+          clearError();
+          renderRoom();
+        }
+      };
+
+      ws.onclose = () => {
+        setConnStatus("offline", "🔴 Reconectando...");
+        if (keepAliveInterval) {
+          clearInterval(keepAliveInterval);
+          keepAliveInterval = null;
+        }
+        if (!manualLeave) {
+          const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 8000);
+          reconnectAttempts++;
+          reconnectTimeout = setTimeout(() => connectWebSocket(), delay);
+        }
+      };
+
+      ws.onerror = () => {
+        setConnStatus("offline", "🔴 Erro de rede");
+      };
+    }
+
+    // Inicia conexão logo ao abrir a página (ajuda a acordar o servidor no Render)
+    connectWebSocket();
+
+    // Actions
+    function createRoom() {
+      clearError();
+      const name = playerNameInput.value.trim();
+      if (!name) return showError("Please enter your display name first.");
+
+      manualLeave = false;
+      sessionStorage.setItem("whoami_name", name);
+      createRoomBtn.disabled = true;
+      createRoomBtn.textContent = "Creating room...";
+
+      connectWebSocket(() => {
+        sendWs({
+          type: "create_room",
+          playerId: myId,
+          name,
+          category: categorySelect.value || CATEGORY_NAMES[0]
+        });
+      });
+    }
+
+    function joinRoom() {
+      clearError();
+      const name = playerNameInput.value.trim();
+      const code = roomCodeInput.value.trim().toUpperCase();
+      if (!name) return showError("Please enter your display name first.");
+      if (code.length < 4) return showError("Please enter a valid room code.");
+
+      manualLeave = false;
+      sessionStorage.setItem("whoami_name", name);
+      joinRoomBtn.disabled = true;
+      joinRoomBtn.textContent = "Joining...";
+
+      connectWebSocket(() => {
+        sendWs({
+          type: "join_room",
+          code,
+          playerId: myId,
+          name
+        });
+      });
+    }
+
+    function leaveRoom() {
+      manualLeave = true;
+      if (currentRoomCode) {
+        sendWs({ type: "leave_room", code: currentRoomCode, playerId: myId });
+      }
+      sessionStorage.removeItem("whoami_room");
+      resetActionButtons();
+      currentRoomCode = null;
+      currentRoomState = null;
+      stopTimer();
+      showView("home");
+    }
+
+    function randomizeCategory() {
+      const room = getRoom(currentRoomCode);
+      if (!room || room.hostId !== myId) return;
+
+      categoryBox.classList.add("spinning");
+      randomizeCategoryBtn.disabled = true;
+      let ticks = 0;
+
+      const spin = setInterval(() => {
+        const pick = CATEGORY_NAMES[Math.floor(Math.random() * CATEGORY_NAMES.length)];
+        lobbyCategoryName.textContent = pick;
+        ticks++;
+        if (ticks >= 10) {
+          clearInterval(spin);
+          categoryBox.classList.remove("spinning");
+          randomizeCategoryBtn.disabled = false;
+          customCategoryInput.value = "";
+          sendWs({
+            type: "update_category",
+            category: pick,
+            customCategory: ""
+          });
+        }
+      }, 90);
+    }
+
+    function startRound() {
+      const room = getRoom(currentRoomCode);
+      if (!room || room.hostId !== myId) return;
+
+      const custom = customCategoryInput.value.trim();
+      const pool = shuffle(CATEGORIES[room.category] || CATEGORIES["Fictional Characters"]);
+      const playerIds = Object.keys(room.players);
+      const assignments = {};
+
+      playerIds.forEach((uid, idx) => {
+        assignments[uid] = custom
+          ? `${custom} #${idx + 1}`
+          : pool[idx % pool.length];
+      });
+
+      sendWs({
+        type: "start_round",
+        category: room.category,
+        customCategory: custom,
+        assignments
+      });
+    }
+
+    function setCustomCharacter(targetUid) {
+      const room = getRoom(currentRoomCode);
+      if (!room || !room.players[targetUid]) return;
+
+      if (targetUid === myId) {
+        return showToast("Você não pode definir o seu próprio personagem!");
+      }
+
+      const player = room.players[targetUid];
+      if (player.characterLocked) {
+        return showToast("O personagem já foi travado nesta rodada!");
+      }
+
+      const input = document.getElementById(`char-input-${targetUid}`);
+      const newChar = input ? input.value.trim() : "";
+      if (!newChar) {
+        return showToast("Digite o nome de um personagem primeiro.");
+      }
+
+      delete characterImagesCache[newChar];
+      sendWs({
+        type: "set_character",
+        targetUid,
+        character: newChar
+      });
+      showToast(`Personagem travado para ${player.name}!`);
+    }
+
+    function toggleGuessed(targetUid) {
+      const room = getRoom(currentRoomCode);
+      if (!room || !room.players[targetUid]) return;
+
+      if (targetUid === myId) {
+        return showToast("Apenas outro jogador pode confirmar que você acertou!");
+      }
+
+      sendWs({
+        type: "toggle_guessed",
+        targetUid
+      });
+    }
+
+    function backToLobby() {
+      const room = getRoom(currentRoomCode);
+      if (!room || room.hostId !== myId) return;
+      stopTimer();
+      sendWs({ type: "back_to_lobby" });
     }
 
     function showError(msg) {
@@ -932,100 +1162,64 @@
             return;
           }
           if (msg.type === "join" && msg.player) {
-            currentRoomState.players[msg.playerId] = {
-              ...(currentRoomState.players[msg.playerId] || {}),
-              ...msg.player
-            };
+            const existingById = currentRoomState.players[msg.playerId];
+            // Fallback: se o jogador recarregou a aba e ganhou novo ID, recupera placar/estado pelo mesmo nome
+            const normalizedName = String(msg.player.name || "").trim().toLowerCase();
+            const existingEntryByName = !existingById
+              ? Object.entries(currentRoomState.players).find(
+                  ([uid, p]) =>
+                    uid !== currentRoomState.hostId &&
+                    String(p.name || "").trim().toLowerCase() === normalizedName
+                )
+              : null;
+
+            if (existingById) {
+              // Reconexão com o mesmo ID: preserva placar, personagem e status de host
+              currentRoomState.players[msg.playerId] = {
+                ...existingById,
+                name: msg.player.name || existingById.name,
+                isHost: existingById.isHost || msg.playerId === currentRoomState.hostId
+              };
+            } else if (existingEntryByName) {
+              const [oldUid, oldPlayer] = existingEntryByName;
+              delete currentRoomState.players[oldUid];
+              currentRoomState.players[msg.playerId] = {
+                ...oldPlayer,
+                name: msg.player.name || oldPlayer.name,
+                isHost: false
+              };
+            } else {
+              currentRoomState.players[msg.playerId] = {
+                ...msg.player,
+                isHost: false,
+                score: 0
+              };
+            }
+
             broadcastRoomState();
             renderRoom();
           } else if (msg.type === "room_update" && msg.room) {
-            currentRoomState = msg.room;
+            // Protege o hostId e o isHost para o host nunca perder a sala
+            const preservedHostId = currentRoomState.hostId;
+            const mergedPlayers = { ...(msg.room.players || {}) };
+            Object.keys(mergedPlayers).forEach((uid) => {
+              mergedPlayers[uid] = {
+                ...mergedPlayers[uid],
+                isHost: uid === preservedHostId
+              };
+            });
+            currentRoomState = {
+              ...msg.room,
+              hostId: preservedHostId,
+              players: mergedPlayers
+            };
             broadcastRoomState();
             renderRoom();
           } else if (msg.type === "leave" && msg.playerId) {
-            delete currentRoomState.players[msg.playerId];
-            broadcastRoomState();
-            renderRoom();
-          }
-        });
-        conn.on("close", () => {
-          delete guestConns[conn.peer];
-        });
-      });
-
-      peer.on("error", (err) => {
-        createRoomBtn.disabled = false;
-        createRoomBtn.textContent = "✨ Create New Room";
-        showError("Erro ao criar sala P2P: " + (err.type || err.message));
-      });
-    }
-
-    function joinRoom() {
-      clearError();
-      const name = playerNameInput.value.trim();
-      const code = roomCodeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
-      roomCodeInput.value = code;
-
-      if (!name) return showError("Please enter your display name first.");
-      if (code.length < 4) return showError("Enter a valid 5-character room code.");
-
-      manualLeave = false;
-      destroyPeer();
-      joinRoomBtn.disabled = true;
-      joinRoomBtn.textContent = "Joining...";
-
-      peer = new Peer();
-
-      peer.on("open", () => {
-        hostConn = peer.connect(PEER_PREFIX + code, { reliable: true });
-
-        joinFailTimer = setTimeout(() => {
-          resetJoinButton();
-          if (!currentRoomState) {
-            showError(`Sala "${code}" não encontrada ou o host está offline. Verifique o código e tente novamente.`);
-          }
-        }, 12000);
-
-        hostConn.on("open", () => {
-          hostConn.send({
-            type: "join",
-            playerId: myId,
-            player: { name, isHost: false, character: "", guessed: false, score: 0, joinedAt: Date.now() }
-          });
-
-          // Mantém a conexão ativa enviando ping a cada 15s
-          if (keepAliveInterval) clearInterval(keepAliveInterval);
-          keepAliveInterval = setInterval(() => {
-            if (hostConn && hostConn.open) {
-              hostConn.send({ type: "ping" });
-            }
-          }, 15000);
-        });
-
-        hostConn.on("data", (msg) => {
-          if (msg && msg.type === "pong") return;
-          if (msg && msg.type === "room_state" && msg.room) {
-            if (joinFailTimer) {
-              clearTimeout(joinFailTimer);
-              joinFailTimer = null;
-            }
-            resetJoinButton();
-            currentRoomCode = code;
-            currentRoomState = msg.room;
-            renderRoom();
-          }
-        });
-
-        hostConn.on("close", () => {
-          if (keepAliveInterval) {
-            clearInterval(keepAliveInterval);
-            keepAliveInterval = null;
-          }
-          resetJoinButton();
-          if (!manualLeave && currentRoomCode) {
-            showToast("Conexão perdida com o host. Tente clicar em Join novamente se não reconectar.");
-            if (peer && !peer.destroyed && peer.disconnected) {
-              peer.reconnect();
+            if (msg.playerId !== currentRoomState.hostId) {
+              delete currentRoomState.players[msg.playerId];
+              broadcastRoomState();
+              renderRoom();
             }
           }
         });
@@ -1373,11 +1567,12 @@
     categorySelect.addEventListener("change", () => {
       const room = getRoom(currentRoomCode);
       if (!room || room.hostId !== myId) return;
-      room.category = categorySelect.value;
-      room.customCategory = "";
       customCategoryInput.value = "";
-      saveRoom(room);
-      renderRoom();
+      sendWs({
+        type: "update_category",
+        category: categorySelect.value,
+        customCategory: ""
+      });
     });
     randomizeCategoryBtn.addEventListener("click", randomizeCategory);
     startRoundBtn.addEventListener("click", startRound);
